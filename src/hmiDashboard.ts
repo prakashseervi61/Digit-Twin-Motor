@@ -8,6 +8,14 @@ export class HmiDashboard {
   private audioCtx: AudioContext | null = null;
   private isEstop = false;
   private currentProduct: ProductType = 'INDUCTION_MOTOR';
+  private lastLoggedStatus = 'NORMAL';
+
+  // Continuous Dynamic Motor Humming Audio Nodes
+  private motorHumOsc: OscillatorNode | null = null;
+  private motorSubOsc: OscillatorNode | null = null;
+  private motorHumGain: GainNode | null = null;
+  private motorHumFilter: BiquadFilterNode | null = null;
+  private isAudioInitialized = false;
 
   constructor(signalBridge: SignalBridge, sceneEngine: TwinSceneEngine) {
     this.signalBridge = signalBridge;
@@ -15,6 +23,24 @@ export class HmiDashboard {
     this.initEventListeners();
     this.createInspectionModalMarkup();
     this.sceneEngine.setOnComponentSelected((metadata) => this.showComponentInspectionModal(metadata));
+  }
+
+  public logEvent(msg: string, level: 'info' | 'warn' | 'alert' = 'info'): void {
+    const stream = document.getElementById('event-log-stream');
+    if (!stream) return;
+
+    const timeStr = new Date().toTimeString().split(' ')[0];
+    const entry = document.createElement('div');
+    entry.className = `log-entry log-${level}`;
+    entry.innerHTML = `<span class="log-ts">[${timeStr}]</span> <span class="log-msg">${msg}</span>`;
+
+    stream.appendChild(entry);
+    stream.scrollTop = stream.scrollHeight;
+
+    // Keep maximum 50 entries to prevent memory buildup
+    while (stream.children.length > 50) {
+      stream.removeChild(stream.children[0]);
+    }
   }
 
   public setProduct(productType: ProductType): void {
@@ -101,12 +127,24 @@ export class HmiDashboard {
       }
     });
 
-    // Status-based coloring for first metric (primary)
+    // Status-based coloring and automatic Event Log tracking
     if ('status' in telemetry) {
       const status = (telemetry as any).status;
       const valEl0 = document.getElementById(valIds[0]);
       if (status === 'CRITICAL_ALERT' && valEl0) valEl0.className = 'kpi-value text-alert';
       else if (status === 'WARNING' && valEl0) valEl0.className = 'kpi-value text-warning';
+
+      // Log status transitions into Event Log
+      if (status !== this.lastLoggedStatus) {
+        if (status === 'CRITICAL_ALERT') {
+          this.logEvent(`CRITICAL ALARM: Stator thermal/vibration threshold exceeded!`, 'alert');
+        } else if (status === 'WARNING') {
+          this.logEvent(`WARNING: Thermal/Vibration elevated above standard operating limits.`, 'warn');
+        } else if (status === 'NORMAL' && this.lastLoggedStatus !== 'NORMAL') {
+          this.logEvent(`System restored to NORMAL operating condition.`, 'info');
+        }
+        this.lastLoggedStatus = status;
+      }
     }
 
     // Alarm banner
@@ -182,7 +220,6 @@ export class HmiDashboard {
       const scTag = document.getElementById('active-scenario-tag');
       if (scTag) scTag.innerText = sc;
 
-      // Sync active button in scenario grid
       document.querySelectorAll('.btn-scenario').forEach((btn) => {
         if (btn.getAttribute('data-scenario') === sc) {
           btn.classList.add('active');
@@ -190,6 +227,87 @@ export class HmiDashboard {
           btn.classList.remove('active');
         }
       });
+    }
+
+    // Real-time continuous spinning motor sound adjustment
+    const currentRpm = 'rpm' in telemetry ? Number((telemetry as any).rpm) : 0;
+    const currentLoad = 'load' in telemetry ? Number((telemetry as any).load) : 50;
+    this.updateRunningMotorSound(currentRpm, currentLoad);
+  }
+
+  /**
+   * Initializes continuous realistic electric motor humming sound loops
+   */
+  private initContinuousMotorAudio(): void {
+    if (this.isAudioInitialized) return;
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    try {
+      // 1. Primary rotor frequency harmonic oscillator (Sawtooth with low-pass)
+      this.motorHumOsc = ctx.createOscillator();
+      this.motorHumOsc.type = 'sawtooth';
+      this.motorHumOsc.frequency.setValueAtTime(30, ctx.currentTime);
+
+      // 2. Sub-bass magnetic flux oscillator (Sine wave)
+      this.motorSubOsc = ctx.createOscillator();
+      this.motorSubOsc.type = 'sine';
+      this.motorSubOsc.frequency.setValueAtTime(25, ctx.currentTime);
+
+      // 3. Dynamic Biquad Filter (Simulates motor housing acoustic resonance)
+      this.motorHumFilter = ctx.createBiquadFilter();
+      this.motorHumFilter.type = 'lowpass';
+      this.motorHumFilter.frequency.setValueAtTime(160, ctx.currentTime);
+      this.motorHumFilter.Q.setValueAtTime(2.5, ctx.currentTime);
+
+      // 4. Master Gain node (Controls volume smoothly based on motor RPM)
+      this.motorHumGain = ctx.createGain();
+      this.motorHumGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+
+      // Wire audio graph
+      this.motorHumOsc.connect(this.motorHumFilter);
+      this.motorSubOsc.connect(this.motorHumFilter);
+      this.motorHumFilter.connect(this.motorHumGain);
+      this.motorHumGain.connect(ctx.destination);
+
+      this.motorHumOsc.start();
+      this.motorSubOsc.start();
+      this.isAudioInitialized = true;
+    } catch (e) {
+      console.warn('[AUDIO] Continuous audio initialization error:', e);
+    }
+  }
+
+  /**
+   * Dynamically adjusts pitch and volume of the spinning motor sound live with RPM
+   */
+  private updateRunningMotorSound(rpm: number, load: number): void {
+    if (!this.isAudioInitialized && rpm > 5) {
+      this.initContinuousMotorAudio();
+    }
+    if (!this.isAudioInitialized || !this.audioCtx || !this.motorHumOsc || !this.motorHumGain || !this.motorHumFilter || !this.motorSubOsc) {
+      return;
+    }
+
+    const now = this.audioCtx.currentTime;
+
+    if (rpm > 10) {
+      // Motor fundamental pitch = (RPM / 60) * pole_pairs * harmonics
+      // Normal 1800 RPM = ~120 Hz fundamental with resonant harmonics up to 450 Hz
+      const baseFreq = Math.max(25, Math.min(800, (rpm / 1800) * 110));
+      const subFreq = baseFreq * 0.5;
+      const filterCutoff = Math.max(120, Math.min(1200, 160 + (rpm / 1800) * 400 + (load / 100) * 150));
+      
+      // Volume increases smoothly with RPM and mechanical load
+      const targetVolume = Math.min(0.12, 0.02 + (rpm / 3000) * 0.06 + (load / 100) * 0.03);
+
+      this.motorHumOsc.frequency.setTargetAtTime(baseFreq, now, 0.05);
+      this.motorSubOsc.frequency.setTargetAtTime(subFreq, now, 0.05);
+      this.motorHumFilter.frequency.setTargetAtTime(filterCutoff, now, 0.08);
+      this.motorHumGain.gain.setTargetAtTime(targetVolume, now, 0.05);
+    } else {
+      // Motor is stopped or idle -> smoothly fade volume to silent
+      this.motorHumGain.gain.setTargetAtTime(0.0001, now, 0.08);
     }
   }
 
@@ -205,20 +323,149 @@ export class HmiDashboard {
     }
   }
 
-  private playAlarmBeep(): void {
+  private getAudioContext(): AudioContext | null {
     try {
-      if (!this.audioCtx) this.audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
-      const osc = this.audioCtx.createOscillator();
-      const gain = this.audioCtx.createGain();
+      if (!this.audioCtx) {
+        this.audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      }
+      if (this.audioCtx.state === 'suspended') {
+        this.audioCtx.resume();
+      }
+      return this.audioCtx;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Realistic Industrial Motor Start / Spin-up Sound Effect
+   * Contactor relay clunk + rising AC induction hum (50 Hz -> 480 Hz) + harmonic whine
+   */
+  private playMotorStartSound(): void {
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Heavy electromagnetic contactor switch 'CLACK-THUD'
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(140, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(30, now + 0.08);
+    clickGain.gain.setValueAtTime(0.35, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.1);
+
+    // 2. 3-Phase AC motor winding spin-up rising pitch (Sub-harmonic 60Hz ramping to 320Hz)
+    const motorOsc = ctx.createOscillator();
+    const motorGain = ctx.createGain();
+    motorOsc.type = 'sawtooth';
+    motorOsc.frequency.setValueAtTime(45, now + 0.05);
+    motorOsc.frequency.exponentialRampToValueAtTime(360, now + 1.8);
+
+    motorGain.gain.setValueAtTime(0.001, now);
+    motorGain.gain.linearRampToValueAtTime(0.12, now + 0.2);
+    motorGain.gain.linearRampToValueAtTime(0.08, now + 1.2);
+    motorGain.gain.exponentialRampToValueAtTime(0.001, now + 2.2);
+
+    // Low-pass filter to give deep industrial enclosure rumble
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(180, now + 0.05);
+    filter.frequency.exponentialRampToValueAtTime(900, now + 1.8);
+
+    motorOsc.connect(filter);
+    filter.connect(motorGain);
+    motorGain.connect(ctx.destination);
+
+    motorOsc.start(now + 0.05);
+    motorOsc.stop(now + 2.2);
+  }
+
+  /**
+   * Realistic Industrial Motor Stop / Inertial Rundown Sound Effect
+   * Contactor de-energize click + descending rotor frequency whine (360 Hz -> 20 Hz)
+   */
+  private playMotorStopSound(): void {
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Contactor release 'CLACK'
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'square';
+    clickOsc.frequency.setValueAtTime(220, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(40, now + 0.06);
+    clickGain.gain.setValueAtTime(0.2, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.08);
+
+    // 2. Inertial mechanical coast-down decelerating hum
+    const coastOsc = ctx.createOscillator();
+    const coastGain = ctx.createGain();
+    coastOsc.type = 'sine';
+    coastOsc.frequency.setValueAtTime(320, now);
+    coastOsc.frequency.exponentialRampToValueAtTime(25, now + 1.9);
+
+    coastGain.gain.setValueAtTime(0.12, now);
+    coastGain.gain.exponentialRampToValueAtTime(0.001, now + 2.0);
+
+    coastOsc.connect(coastGain);
+    coastGain.connect(ctx.destination);
+
+    coastOsc.start(now);
+    coastOsc.stop(now + 2.0);
+  }
+
+  /**
+   * Emergency Stop Hard Solenoid Trip Sound Effect
+   */
+  private playEstopSound(): void {
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(400, now);
+    osc.frequency.exponentialRampToValueAtTime(60, now + 0.18);
+
+    gain.gain.setValueAtTime(0.3, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  private playAlarmBeep(): void {
+    const ctx = this.getAudioContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(880, this.audioCtx.currentTime);
-      gain.gain.setValueAtTime(0.04, this.audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + 0.15);
+      osc.frequency.setValueAtTime(880, now);
+      gain.gain.setValueAtTime(0.04, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
       osc.connect(gain);
-      gain.connect(this.audioCtx.destination);
-      osc.start();
-      osc.stop(this.audioCtx.currentTime + 0.15);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
     } catch (e) {}
   }
 
@@ -238,7 +485,15 @@ export class HmiDashboard {
       btn.addEventListener('click', (e: Event) => {
         document.querySelectorAll('.btn-scenario').forEach((b) => b.classList.remove('active'));
         (e.target as HTMLElement).classList.add('active');
-        this.signalBridge.sendControlCommand({ command: 'SET_SCENARIO', scenario: (e.target as HTMLElement).getAttribute('data-scenario') });
+        const scenario = (e.target as HTMLElement).getAttribute('data-scenario');
+        if (scenario === 'STOPPED') {
+          this.playMotorStopSound();
+          this.logEvent(`Motor commanded to STOP (Inertial Coast-down).`, 'warn');
+        } else {
+          this.playMotorStartSound();
+          this.logEvent(`Scenario switched to [${scenario}]. Physical setpoints active.`, 'info');
+        }
+        this.signalBridge.sendControlCommand({ command: 'SET_SCENARIO', scenario });
       });
     });
 
@@ -263,6 +518,8 @@ export class HmiDashboard {
     // Start Motor Button
     document.getElementById('btn-motor-start')?.addEventListener('click', () => {
       this.isEstop = false;
+      this.playMotorStartSound();
+      this.logEvent(`START command issued. Motor energizing to rated speed.`, 'info');
       this.signalBridge.sendControlCommand({ command: 'START_MOTOR' });
       document.querySelectorAll('.btn-scenario').forEach((b) => b.classList.remove('active'));
       document.querySelector('.btn-scenario[data-scenario="NORMAL"]')?.classList.add('active');
@@ -270,6 +527,8 @@ export class HmiDashboard {
 
     // Stop Motor Button
     document.getElementById('btn-motor-stop')?.addEventListener('click', () => {
+      this.playMotorStopSound();
+      this.logEvent(`STOP command issued. Motor winding de-energized.`, 'warn');
       this.signalBridge.sendControlCommand({ command: 'STOP_MOTOR' });
       document.querySelectorAll('.btn-scenario').forEach((b) => b.classList.remove('active'));
       document.querySelector('.btn-scenario[data-scenario="STOPPED"]')?.classList.add('active');
@@ -279,10 +538,14 @@ export class HmiDashboard {
     document.getElementById('btn-estop')?.addEventListener('click', () => {
       this.isEstop = !this.isEstop;
       if (this.isEstop) {
+        this.playEstopSound();
+        this.logEvent(`EMERGENCY STOP (E-STOP) ACTIVATED! Hard shutdown triggered.`, 'alert');
         this.signalBridge.sendControlCommand({ command: 'STOP_MOTOR' });
         document.querySelectorAll('.btn-scenario').forEach((b) => b.classList.remove('active'));
         document.querySelector('.btn-scenario[data-scenario="STOPPED"]')?.classList.add('active');
       } else {
+        this.playMotorStartSound();
+        this.logEvent(`E-STOP released. System restarting normal operation.`, 'info');
         this.signalBridge.sendControlCommand({ command: 'START_MOTOR' });
         document.querySelectorAll('.btn-scenario').forEach((b) => b.classList.remove('active'));
         document.querySelector('.btn-scenario[data-scenario="NORMAL"]')?.classList.add('active');

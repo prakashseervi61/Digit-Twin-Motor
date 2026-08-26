@@ -37,6 +37,11 @@ class DigitalTwinApp {
     this.signalBridge.connect((status) => {
       if (statusText) statusText.innerText = status;
       if (statusDot) statusDot.className = `status-dot ${status === 'CONNECTED' ? 'connected' : 'disconnected'}`;
+      if (status === 'CONNECTED') {
+        this.hmiDashboard.logEvent(`WebSocket telemetry link established on port 8765 (20 Hz).`, 'info');
+      } else if (status === 'DISCONNECTED') {
+        this.hmiDashboard.logEvent(`WebSocket telemetry connection lost. Retrying...`, 'warn');
+      }
     });
 
     this.dismissLoadingOverlay();
@@ -64,10 +69,9 @@ class DigitalTwinApp {
     this.telemetryChart.setProduct(product);
     this.signalBridge.setProduct(product);
 
-    const descEl = document.getElementById('motor-desc-tag');
     const match = PRODUCTS.find(p => p.type === product);
-    if (descEl && match) {
-      descEl.innerText = match.description;
+    if (match) {
+      this.hmiDashboard.logEvent(`Active Digital Twin switched to: ${match.label}`, 'info');
     }
   }
 
