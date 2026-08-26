@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Digital Twin — Industrial Motor Telemetry</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <!-- Full-bleed 3D Viewport (behind everything) -->
+  <div id="webgl-container"></div>
+
+  <!-- Loading Overlay (Light Theme) -->
+  <div id="loading-overlay">
+    <div class="loader-logo-wrap">
+      <div class="orbit-ring"></div>
+      <div class="orbit-dot"></div>
+      <div class="loader-icon">⚙️</div>
+    </div>
+    <div class="loader-brand">DIGITAL TWIN</div>
+    <div class="loader-slogan">Industrial Motor Telemetry</div>
+    <div class="loader-status">Initializing 3D engine&hellip;</div>
+    <div class="loader-progress-wrap">
+      <div class="loader-progress-track"><div class="loader-progress-bar"></div></div>
+    </div>
+  </div>
+
+  <!-- Floating HMI Overlay Layer -->
+  <div id="hmi-overlay">
+
+    <!-- Top Bar -->
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <div class="brand-mark">
+          <span class="brand-dot"></span>
+          <span class="brand-name">DIGITAL TWIN</span>
+        </div>
+
+        <div class="motor-select-wrap">
+          <label for="product-select" class="sr-only">Select Machine Motor</label>
+          <select id="product-select" class="motor-select-dropdown" aria-label="Select Machine / Motor"></select>
+        </div>
+
+        <div class="status-chip" id="ws-status-badge">
+          <span class="status-dot disconnected" id="ws-dot"></span>
+          <span id="ws-status-text">Connecting&hellip;</span>
+        </div>
+      </div>
+      <div class="top-bar-right">
+        <div class="info-chip">
+          <span class="chip-label">LATENCY</span>
+          <span class="chip-value" id="latency-val">&mdash; ms</span>
+        </div>
+        <div class="info-chip">
+          <span class="chip-label">MOTOR STATE</span>
+          <span class="chip-value accent" id="active-scenario-tag">OFF (0 RPM)</span>
+        </div>
+
+        <div class="motor-action-group">
+          <button class="btn-motor-start" id="btn-motor-start" title="Start Motor">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            START
+          </button>
+          <button class="btn-motor-stop" id="btn-motor-stop" title="Stop Motor">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+            STOP
+          </button>
+          <button class="btn-estop" id="btn-estop" title="Emergency Stop">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>
+            E-STOP
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Left Floating Telemetry Panel -->
+    <aside class="panel-left">
+      <div class="panel-title-row">
+        <span class="panel-title">LIVE TELEMETRY</span>
+        <span class="live-tag">20 Hz</span>
+      </div>
+
+      <!-- RPM -->
+      <div class="kpi-card" id="card-rpm">
+        <div class="kpi-header">
+          <span class="kpi-label">MOTOR SPEED</span>
+          <span class="kpi-unit">RPM</span>
+        </div>
+        <div class="kpi-body">
+          <span class="kpi-value" id="val-rpm">0</span>
+          <span class="kpi-sub">Target: <span id="val-target-rpm">1850</span></span>
+        </div>
+        <div class="kpi-bar"><div class="kpi-fill fill-cyan" id="bar-rpm"></div></div>
+      </div>
+
+      <!-- Temperature -->
+      <div class="kpi-card" id="card-temp">
+        <div class="kpi-header">
+          <span class="kpi-label">STATOR TEMPERATURE</span>
+          <span class="kpi-unit">&deg;C</span>
+        </div>
+        <div class="kpi-body">
+          <span class="kpi-value" id="val-temp">20.0</span>
+          <span class="kpi-sub">Alert: <span id="val-threshold-alert-display">80&deg;C</span></span>
+        </div>
+        <div class="kpi-bar">
+          <div class="kpi-fill fill-thermal" id="bar-temp"></div>
+          <div class="threshold-tick warn-tick" id="mark-warning" title="Warning 70°C"></div>
+          <div class="threshold-tick alert-tick" id="mark-alert" title="Alert 80°C"></div>
+        </div>
+      </div>
+
+      <!-- Vibration -->
+      <div class="kpi-card" id="card-vib">
+        <div class="kpi-header">
+          <span class="kpi-label">BEARING VIBRATION</span>
+          <span class="kpi-unit">mm/s RMS</span>
+        </div>
+        <div class="kpi-body">
+          <span class="kpi-value" id="val-vib">0.50</span>
+          <span class="kpi-sub">ISO 10816: <span id="vib-severity">Class I (Good)</span></span>
+        </div>
+        <div class="kpi-bar"><div class="kpi-fill fill-purple" id="bar-vib"></div></div>
+      </div>
+
+      <!-- Load -->
+      <div class="kpi-card" id="card-load">
+        <div class="kpi-header">
+          <span class="kpi-label">ELECTRICAL LOAD</span>
+          <span class="kpi-unit">%</span>
+        </div>
+        <div class="kpi-body">
+          <span class="kpi-value" id="val-load">50.0</span>
+          <span class="kpi-sub"><span id="val-voltage">400V</span> · <span id="val-current">18.5A</span></span>
+        </div>
+        <div class="kpi-bar"><div class="kpi-fill fill-amber" id="bar-load"></div></div>
+      </div>
+    </aside>
+
+    <!-- Right Floating Panel — Fault Forecasting & Controls -->
+    <aside class="panel-right">
+      <!-- Health Index -->
+      <div class="panel-section">
+        <div class="panel-title-row">
+          <span class="panel-title">FAULT FORECASTING</span>
+          <span class="ai-tag">PREDICTIVE</span>
+        </div>
+        <div class="health-row">
+          <div class="radial-wrap">
+            <svg class="radial-svg" viewBox="0 0 100 100">
+              <circle class="radial-track" cx="50" cy="50" r="42"></circle>
+              <circle class="radial-arc" id="radial-health-fill" cx="50" cy="50" r="42" stroke-dasharray="264" stroke-dashoffset="26.4"></circle>
+            </svg>
+            <div class="radial-text">
+              <span class="radial-number" id="val-health">90</span>
+              <span class="radial-label">HEALTH</span>
+            </div>
+          </div>
+          <div class="health-details">
+            <div class="detail-row"><span class="detail-label">FAULT RISK</span><span class="detail-val val-alert" id="val-risk">10.0%</span></div>
+            <div class="detail-row"><span class="detail-label">ANOMALY</span><span class="detail-val" id="val-anomaly-status">NONE</span></div>
+            <div class="detail-row"><span class="detail-label">EST. RUL</span><span class="detail-val" id="val-rul">14,200 hrs</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scenario Selector -->
+      <div class="panel-section">
+        <div class="panel-title-row"><span class="panel-title">SCENARIO</span></div>
+        <div class="scenario-grid">
+          <button class="btn-scenario" data-scenario="NORMAL">Normal</button>
+          <button class="btn-scenario" data-scenario="HIGH_LOAD">High Load</button>
+          <button class="btn-scenario btn-danger" data-scenario="THERMAL_RUNAWAY">Thermal Runaway</button>
+          <button class="btn-scenario btn-warn" data-scenario="BEARING_DEGRADATION">Bearing Failure</button>
+          <button class="btn-scenario" data-scenario="RPM_SURGE">RPM Spike</button>
+          <button class="btn-scenario btn-stop-scenario active" data-scenario="STOPPED">Motor Off (0 RPM)</button>
+        </div>
+      </div>
+
+      <!-- Sliders -->
+      <div class="panel-section">
+        <div class="panel-title-row"><span class="panel-title">OVERRIDES</span></div>
+        <div class="slider-group">
+          <div class="slider-row">
+            <label for="input-slider-rpm">Target RPM</label>
+            <span id="slider-rpm-val">1850</span>
+          </div>
+          <input type="range" id="input-slider-rpm" title="Target RPM" aria-label="Target RPM Slider" min="0" max="5500" step="50" value="1850" />
+        </div>
+        <div class="slider-group">
+          <div class="slider-row">
+            <label for="input-slider-temp">Target Temp</label>
+            <span id="slider-temp-val">42 °C</span>
+          </div>
+          <input type="range" id="input-slider-temp" title="Target Temperature" aria-label="Target Temperature Slider" min="20" max="120" step="1" value="42" />
+        </div>
+        <div class="slider-group">
+          <div class="slider-row">
+            <label for="input-slider-alert">Alert Threshold</label>
+            <span id="slider-alert-val">80 °C</span>
+          </div>
+          <input type="range" id="input-slider-alert" title="Alert Threshold Temperature" aria-label="Alert Threshold Temperature Slider" min="50" max="110" step="1" value="80" />
+        </div>
+      </div>
+    </aside>
+
+    <!-- Alarm Banner (hidden by default) -->
+    <div class="alarm-banner hidden" id="alarm-banner">
+      <div class="alarm-icon">⚡</div>
+      <div class="alarm-text">
+        <strong id="alarm-title">CRITICAL OVERHEAT</strong>
+        <span id="alarm-desc">Stator temperature exceeded 80.0°C</span>
+      </div>
+    </div>
+
+    <!-- Viewport overlay: camera presets -->
+    <div class="viewport-controls">
+      <div class="cam-group">
+        <button class="btn-cam active" data-view="isometric">Isometric</button>
+        <button class="btn-cam" data-view="front">Drive Shaft</button>
+        <button class="btn-cam" data-view="stator">Stator Core</button>
+        <button class="btn-cam" data-view="rear">Cooling Fan</button>
+      </div>
+      <button class="btn-cam-reset" id="btn-reset-cam" title="Reset View">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+      </button>
+    </div>
+
+    <!-- Bottom Panel — Chart & Log -->
+    <footer class="bottom-bar">
+      <div class="bottom-chart">
+        <div class="bottom-section-header">TELEMETRY TRENDS</div>
+        <div class="chart-wrap"><canvas id="telemetry-chart"></canvas></div>
+      </div>
+      <div class="bottom-log">
+        <div class="bottom-section-header">EVENT LOG</div>
+        <div class="log-stream" id="event-log-stream">
+          <div class="log-entry log-info">
+            <span class="log-ts">[00:00:00]</span>
+            <span class="log-msg">System initialized. WebSocket establishing link&hellip;</span>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+  </div>
+
+  <script type="module" src="/src/app.ts"></script>
+</body>
+</html>
